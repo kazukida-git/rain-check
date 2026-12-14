@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雨チェック</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#0b1433;--ink:#eef2ff;--sub:#a9b4d6;--acc:#4fc1c6}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 "Hiragino Sans","Noto Sans JP",system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px}
+h1{font-size:18px;margin:0}
+#time{color:var(--sub)}
+button,a.btn{font:inherit;font-size:14px;color:var(--bg);background:var(--acc);border:0;border-radius:8px;padding:8px 12px;min-height:40px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center}
+button.sub,a.btn.sub{background:#24305a;color:var(--ink)}
+main{display:grid;gap:8px;padding:0 8px 8px;height:calc(100% - 60px)}
+@media(min-width:900px){main{grid-template-columns:2fr 3fr}}
+@media(max-width:899px){main{grid-template-rows:55vh auto;height:auto}}
+section{background:#131d45;border-radius:10px;overflow:hidden;display:flex;flex-direction:column}
+section h2{font-size:14px;margin:0;padding:6px 10px;color:var(--sub);font-weight:600;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#map{flex:1;min-height:300px}
+.cam{position:relative;width:100%;aspect-ratio:16/9;background:#000}
+.cam iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px}
+.note{color:var(--sub);font-size:13px;padding:0 10px 10px;margin:0}
+.leaflet-container{background:#dfe6ee}
+.home{width:16px;height:16px;border-radius:50%;background:#e8452c;border:3px solid #fff;box-shadow:0 0 0 2px #e8452c}
+</style>
+</head>
+<body>
+<header>
+  <h1>雨チェック</h1>
+  <span id="time">雨雲を読み込み中…</span>
+  <button id="reload" class="sub">更新</button>
+</header>
+<main>
+  <section>
+    <h2><span>雨雲レーダー（気象庁の観測）</span><span>赤い丸＝保存した場所</span></h2>
+    <div id="map"></div>
+    <div class="tools">
+      <button id="save">地図の真ん中を「自分の場所」にする</button>
+      <a class="btn sub" href="https://www.jma.go.jp/bosai/nowc/" target="_blank" rel="noopener">気象庁の画面で見る</a>
+    </div>
+  </section>
+  <section>
+    <h2><span>ライブカメラ（蕨市まちなか）</span></h2>
+    <div class="cam"><iframe id="cam" title="蕨市まちなかライブカメラ" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>
+    <div class="tools">
+      <button id="swap" class="sub">映らないときはこちら</button>
+      <a class="btn sub" href="https://www.youtube.com/watch?v=PdSoyrNorjg" target="_blank" rel="noopener">YouTubeで開く</a>
+    </div>
+    <p class="note">配信：蕨ケーブルビジョン。傘の人・路面の光り方で、地上で降っているかを確かめます。</p>
+  </section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+  // 既定は蕨駅付近。自宅の位置はこのブラウザーの中にだけ保存する（ページには載せない）
+  const DEF = {lat: 35.8268, lng: 139.6905, z: 13};
+  const VIDEO = 'PdSoyrNorjg';
+  const CHANNEL = 'UC94IabrslUCrs6jZ2NtkXFA';
+  const KEY = 'rainHome';
+
+  let home = null;
+  try { home = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  const start = home || DEF;
+
+  const map = L.map('map', {zoomControl: true}).setView([start.lat, start.lng], start.z || 13);
+  L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
+    maxZoom: 18, attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a> | 雨雲: <a href="https://www.jma.go.jp/bosai/nowc/" target="_blank">気象庁</a>'
+  }).addTo(map);
+
+  let marker = null;
+  const icon = L.divIcon({className: '', html: '<div class="home"></div>', iconSize: [22, 22], iconAnchor: [11, 11]});
+  function putMarker(p) {
+    if (marker) marker.remove();
+    marker = L.marker([p.lat, p.lng], {icon}).addTo(map);
+  }
+  if (home) putMarker(home);
+
+  document.getElementById('save').onclick = () => {
+    const c = map.getCenter();
+    const p = {lat: +c.lat.toFixed(5), lng: +c.lng.toFixed(5), z: map.getZoom()};
+    try { localStorage.setItem(KEY, JSON.stringify(p)); } catch (e) {}
+    home = p; putMarker(p);
+    document.getElementById('save').textContent = '保存しました（次から ここが中心）';
+  };
+
+  // 気象庁の雨雲（実況）タイル
+  let rain = null;
+  const pad = n => String(n).padStart(2, '0');
+  function utcStamp(d) {
+    return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + '00';
+  }
+  function guessTime() {
+    const d = new Date(Date.now() - 6 * 60000);
+    d.setUTCMinutes(Math.floor(d.getUTCMinutes() / 5) * 5, 0, 0);
+    return utcStamp(d);
+  }
+  function showTime(t, guessed) {
+    const d = new Date(Date.UTC(+t.slice(0, 4), +t.slice(4, 6) - 1, +t.slice(6, 8), +t.slice(8, 10), +t.slice(10, 12)));
+    document.getElementById('time').textContent =
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' の観測' + (guessed ? '（時刻は推定）' : '');
+  }
+  async function loadRain() {
+    let t = null, guessed = false;
+    try {
+      const r = await fetch('https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N1.json', {cache: 'no-store'});
+      const list = await r.json();
+      const obs = list.filter(x => x.basetime === x.validtime && (x.elements || []).includes('hrpns'));
+      t = obs.map(x => x.basetime).sort().pop();
+    } catch (e) {}
+    if (!t) { t = guessTime(); guessed = true; }
+    if (rain) rain.remove();
+    rain = L.tileLayer('https://www.jma.go.jp/bosai/jmatile/data/nowc/' + t + '/none/' + t + '/surf/hrpns/{z}/{x}/{y}.png', {
+      opacity: 0.75, maxNativeZoom: 10, maxZoom: 18, minZoom: 4
+    }).addTo(map);
+    showTime(t, guessed);
+  }
+  loadRain();
+  setInterval(loadRain, 5 * 60000);
+  document.getElementById('reload').onclick = () => { loadRain(); setCam(useChannel); };
+
+  // ライブカメラ
+  const cam = document.getElementById('cam');
+  let useChannel = false;
+  function setCam(ch) {
+    cam.src = ch
+      ? 'https://www.youtube.com/embed/live_stream?channel=' + CHANNEL + '&autoplay=1&mute=1&playsinline=1'
+      : 'https://www.youtube.com/embed/' + VIDEO + '?autoplay=1&mute=1&playsinline=1';
+  }
+  setCam(false);
+  document.getElementById('swap').onclick = () => {
+    useChannel = !useChannel; setCam(useChannel);
+    document.getElementById('swap').textContent = useChannel ? '元の映像に戻す' : '映らないときはこちら';
+  };
+}
+</script>
+</body>
+</html>
